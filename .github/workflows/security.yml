@@ -66,4 +66,4 @@ jobs:
       - run: .github/scripts/alert.sh
         env:
           TEXT: 'permitio/maven: the weekly scan found a problem or did not finish.'
-          WEBHOOK: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
