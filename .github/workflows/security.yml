@@ -1,7 +1,7 @@
 name: Security
 
-# GitHub stops the schedule after 60 days without a commit. Until the next one, there is nothing new
-# to scan, and Dependabot still reports vulnerable tools.
+# GitHub turns this workflow off after 60 days without a commit, and a new commit does not turn it on
+# again. Run `gh workflow enable security.yml --repo permitio/maven` then.
 on:
   schedule:
     - cron: '12 8 * * 1'

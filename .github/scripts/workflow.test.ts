@@ -1,6 +1,6 @@
 // The protection of the published files depends on these facts of the workflows.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -68,8 +68,8 @@ test('only the approval and the deployment can write', () => {
   );
 });
 
-test('the jobs that can write run no code of this repository', () => {
-  for (const name of ['approve', 'deploy']) {
+test('the jobs that write or decide run no code of this repository', () => {
+  for (const name of ['approve', 'ci', 'deploy']) {
     for (const { run = '', uses = '' } of job(name).steps) {
       assert.doesNotMatch(uses, /checkout|setup-node/u, name);
       assert.doesNotMatch(run, /\bnode\b|\.github\/scripts/u, name);
@@ -90,6 +90,21 @@ test('the check of a pull request comes from its base', () => {
     ],
     'trusted/package.json',
   );
+});
+
+test('the check knows which commit of a pull request it decides about', () => {
+  const { env } = job('check').steps.find(({ id }) => id === 'check') ?? {};
+  assert.equal(env?.['HEAD_COMMIT'], '${{ github.event.pull_request.head.sha }}');
+  assert.equal(job('approve').steps[0]?.env?.['COMMIT'], env['HEAD_COMMIT']);
+});
+
+test('the run that deploys installs no tools', () => {
+  for (const name of ['tools', 'scan', 'dependencies']) {
+    assert.equal(job(name).if, "github.event_name == 'pull_request'", name);
+  }
+  for (const name of ['test', 'check', 'approve', 'ci', 'deploy', 'alert']) {
+    assert.doesNotMatch(JSON.stringify(job(name)), /install-|pnpm/u, name);
+  }
 });
 
 test('a run on main checks everything since the last run of main that passed', () => {
@@ -155,4 +170,51 @@ test('no checkout leaves a token behind', () => {
       }
     }
   }
+});
+
+const GREEN = { test: 'success', tools: 'success', scan: 'success', dependencies: 'success' };
+
+interface Run {
+  readonly results: Readonly<Record<string, string>>;
+  readonly release?: boolean;
+  readonly main?: boolean;
+  readonly fork?: boolean;
+}
+
+function ci({ results, release = false, main = true, fork = false }: Run): number | null {
+  const needs = Object.fromEntries(
+    Object.entries(results).map(([name, result]) => [
+      name,
+      { result, outputs: name === 'check' && main ? { release: String(release) } : {} },
+    ]),
+  );
+  const env = { JOBS: JSON.stringify(needs), INTO_MAIN: String(main), IS_FORK: String(fork) };
+  const script = job('ci').steps[0]?.run ?? '';
+  return spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
+    env: { PATH: process.env['PATH'], ...env },
+  }).status;
+}
+
+test('CI passes when every job ended as it must', () => {
+  const change = { ...GREEN, check: 'success', approve: 'skipped' };
+  const version = { ...GREEN, check: 'success', approve: 'success' };
+  assert.equal(ci({ results: change }), 0);
+  assert.equal(ci({ results: version, release: true }), 0);
+  assert.equal(ci({ results: change, release: true, fork: true }), 0);
+  assert.equal(ci({ results: { ...change, check: 'skipped' }, main: false }), 0);
+});
+
+test('CI fails when a job failed, was skipped or is missing', () => {
+  const change = { ...GREEN, check: 'success', approve: 'skipped' };
+  for (const name of Object.keys(change)) {
+    for (const result of ['failure', 'cancelled', 'skipped']) {
+      if (name !== 'approve' || result !== 'skipped') {
+        assert.equal(ci({ results: { ...change, [name]: result } }), 1, `${name} ${result}`);
+      }
+    }
+    const rest = Object.entries(change).filter(([other]) => other !== name);
+    assert.equal(ci({ results: Object.fromEntries(rest) }), 1, `${name} missing`);
+  }
+  assert.equal(ci({ results: { ...change, other: 'success' } }), 1);
+  assert.equal(ci({ results: change, release: true }), 1, 'a version without approval');
 });

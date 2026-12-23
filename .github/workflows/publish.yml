@@ -44,7 +44,7 @@ jobs:
       - name: Check that no test was left out
         env:
           # Raise it with every new test.
-          MIN_TESTS: 43
+          MIN_TESTS: 48
         run: |
           passed=$(sed -n 's/^# pass //p' "$RUNNER_TEMP/tests.tap")
           left_out=$(awk '/^# (skipped|todo|cancelled) / { n += $3 } END { print n + 0 }' \
@@ -54,8 +54,10 @@ jobs:
             exit 1
           fi
 
+  # Never in the run that deploys, since these tools come from other people.
   tools:
     name: Lint
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -70,7 +72,6 @@ jobs:
           package-manager-cache: false
       - run: .github/scripts/install-pnpm.sh
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm audit --audit-level=moderate
       - run: pnpm exec prek run --all-files --show-diff-on-failure
 
   scan:
@@ -112,7 +113,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      actions: read # Finds the last deployment.
+      actions: read # Finds the last run.
       contents: read
     outputs:
       release: ${{ steps.check.outputs.release }}
@@ -138,7 +139,7 @@ jobs:
         with:
           node-version-file: trusted/package.json
           package-manager-cache: false
-      - name: Find the last commit that was deployed
+      - name: Find the last commit that passed
         id: last
         if: github.event_name != 'pull_request'
         env:
@@ -148,12 +149,14 @@ jobs:
             "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/runs" \
             -f branch=main -f event=push -f status=success -f per_page=1 \
             --jq '.workflow_runs[0].head_sha // ""')
-          # The first run compares with the empty tree of Git, so it checks every file.
+          # The first run compares with the empty tree of Git, so it checks every file. So does a run
+          # after 90 days without another one, because GitHub deletes older runs.
           echo "commit=${commit:-4b825dc642cb6eb9a060e54bf8d69288fbee4904}" >>"$GITHUB_OUTPUT"
       - name: Check the files
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_COMMIT: ${{ github.event.pull_request.head.sha }}
           LAST: ${{ steps.last.outputs.commit }}
         run: |
           if [[ $GITHUB_EVENT_NAME != pull_request && $GITHUB_REF != refs/heads/main ]]; then
@@ -199,19 +202,29 @@ jobs:
     needs: [test, tools, scan, dependencies, check, approve]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
+    permissions: {}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github
+      # This is no script of the repository, since a pull request could bring its own.
       - name: Check how the other jobs ended
         env:
           JOBS: ${{ toJSON(needs) }}
           INTO_MAIN: ${{ github.event.pull_request.base.ref == 'main' }}
           IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-        run: .github/scripts/ci.sh
+        run: |
+          jq --raw-output 'to_entries[] | "\(.key): \(.value.result)"' <<<"$JOBS"
+          if ! jq --exit-status --argjson main "$INTO_MAIN" --argjson fork "$IS_FORK" '
+            (.check.outputs.release == "true" and ($fork | not)) as $approved
+            | map_values(.result) == {
+                test: "success",
+                tools: "success",
+                scan: "success",
+                dependencies: "success",
+                check: (if $main then "success" else "skipped" end),
+                approve: (if $approved then "success" else "skipped" end)
+              }' <<<"$JOBS" >/dev/null; then
+            echo "::error::A job did not end as it must."
+            exit 1
+          fi
 
   deploy:
     name: Deploy to maven.permit.io
@@ -254,7 +267,7 @@ jobs:
 
   alert:
     name: Report a failure
-    needs: [test, tools, check, deploy]
+    needs: [test, check, deploy]
     if: >-
       always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
       (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
