@@ -44,7 +44,7 @@ jobs:
       - name: Check that no test was left out
         env:
           # Raise it with every new test.
-          MIN_TESTS: 48
+          MIN_TESTS: 49
         run: |
           passed=$(sed -n 's/^# pass //p' "$RUNNER_TEMP/tests.tap")
           left_out=$(awk '/^# (skipped|todo|cancelled) / { n += $3 } END { print n + 0 }' \

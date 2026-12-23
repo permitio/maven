@@ -153,6 +153,14 @@ test('only main is deployed, and only after the check', () => {
   );
 });
 
+test('every message goes to the R&D channel', () => {
+  const webhooks = jobs.flatMap(([, { steps }]) =>
+    steps.flatMap(({ env }) => env?.['WEBHOOK'] ?? []),
+  );
+  const channel = '${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}';
+  assert.deepEqual(webhooks, [channel, channel]);
+});
+
 test('every action is one of GitHub, pinned to a commit, and every job ends', () => {
   for (const [name, { steps, 'timeout-minutes': minutes }] of jobs) {
     assert.ok(minutes <= 15, name);
