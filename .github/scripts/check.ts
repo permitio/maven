@@ -3,12 +3,13 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
 
 const RELEASES = 'public/io/';
 const GROUP = 'public/io/permit';
 const ARTIFACTS = ['permit-java', 'permit-sdk-java'];
 const SOURCE = 'permitio/permit-java';
+const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?$/u;
 const BUILT = ['.jar', '-sources.jar', '-javadoc.jar', '.module', '.pom'];
 const CHECKSUMS = ['md5', 'sha1', 'sha256', 'sha512'];
 const METADATA =
@@ -45,6 +46,9 @@ export function isRelease(changes: readonly Change[]): boolean {
   if (releases.length > 0 && releases.length < changes.length) {
     throw new Error('Publish a version and change other files in separate pull requests.');
   }
+  if (releases.length > 0 && !releases.some(({ path }) => path.endsWith('.pom'))) {
+    throw new Error(`A change in ${RELEASES} must add a version.`);
+  }
   return releases.length > 0;
 }
 
@@ -79,6 +83,42 @@ function requireSame(what: string, found: readonly string[], expected: readonly 
   }
 }
 
+/** The numbers of a version. A final release follows all its release candidates. */
+function parts(version: string): number[] {
+  return (VERSION.exec(version) ?? []).slice(1).map((part) => Number(part ?? Infinity));
+}
+
+function compareVersions(a: string, b: string): number {
+  const right = parts(b);
+  for (const [index, left] of parts(a).entries()) {
+    const other = right[index] ?? 0;
+    if (left !== other) return left < other ? -1 : 1;
+  }
+  return 0;
+}
+
+/** Write the version list as the release workflow does, for the versions that have a folder. */
+export function expectedMetadata(artifact: string, folders: string[], updated: string): string {
+  const versions = folders.toSorted(compareVersions);
+  const release = versions.findLast((version) => !version.includes('-'));
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<metadata>',
+    '  <groupId>io.permit</groupId>',
+    `  <artifactId>${artifact}</artifactId>`,
+    '  <versioning>',
+    `    <latest>${versions.at(-1)}</latest>`,
+    ...(release === undefined ? [] : [`    <release>${release}</release>`]),
+    '    <versions>',
+    ...versions.map((version) => `      <version>${version}</version>`),
+    '    </versions>',
+    `    <lastUpdated>${updated}</lastUpdated>`,
+    '  </versioning>',
+    '</metadata>',
+    '',
+  ].join('\n');
+}
+
 /** Check that every version is complete, has right checksums and is in the version list. */
 export function checkRepository(root: string): void {
   const group = join(root, GROUP);
@@ -89,22 +129,18 @@ export function checkRepository(root: string): void {
   for (const artifact of artifacts) {
     const metadata = join(group, artifact, 'maven-metadata.xml');
     const xml = readFileSync(metadata, 'utf8');
-    const versions = [...xml.matchAll(/<version>([^<]*)<\/version>/gu)].map(
-      ([, name]) => name ?? '',
-    );
+    const versions = readdirSync(join(group, artifact)).filter((name) => VERSION.test(name));
+    const updated = /<lastUpdated>(\d{14})<\/lastUpdated>/u.exec(xml)?.[1] ?? '';
+    if (versions.length === 0 || xml !== expectedMetadata(artifact, versions, updated)) {
+      throw new Error(`${metadata} does not list exactly the versions [${versions.join(', ')}].`);
+    }
     listed.push(metadata, ...CHECKSUMS.map((name) => `${metadata}.${name}`));
     checkChecksums(metadata);
     for (const version of versions) {
-      if (!/^\d+\.\d+\.\d+(?:-rc\.\d+)?$/u.test(version)) {
-        throw new Error(`${metadata} lists ${version}, which is not a version.`);
-      }
       for (const suffix of BUILT) {
         const file = join(group, artifact, version, `${artifact}-${version}${suffix}`);
         listed.push(file, `${file}.asc`, ...CHECKSUMS.map((name) => `${file}.${name}`));
         checkChecksums(file);
-        if (!readFileSync(`${file}.asc`, 'utf8').startsWith('-----BEGIN PGP SIGNATURE-----')) {
-          throw new Error(`${file}.asc is not a signature.`);
-        }
       }
     }
   }
@@ -113,20 +149,40 @@ export function checkRepository(root: string): void {
   requireSame(RELEASES, names(found), names(listed));
 }
 
-/** Check that the release workflow of the SDK built each new file, for the tag of its version. */
+interface Attestation {
+  readonly verificationResult: {
+    readonly statement: {
+      readonly subject: readonly { readonly name: string; readonly digest: { sha256: string } }[];
+    };
+  };
+}
+
+/**
+ * Check that the release workflow of the SDK built each new file, for the tag of its version.
+ * The attested name must match too, or one built file could take the place of another.
+ */
 export function checkOrigin(root: string, changes: readonly Change[]): void {
   const built = changes.filter(
     ({ status, path }) =>
-      status === 'A' && path.startsWith(RELEASES) && /\.(?:jar|module|pom)$/u.test(path),
+      status === 'A' && path.startsWith(RELEASES) && /\.(?:asc|jar|module|pom)$/u.test(path),
   );
   for (const { path } of built) {
     const version = path.split('/').at(-2) ?? '';
     const file = join(root, path);
     const signer = `${SOURCE}/.github/workflows/publish.yaml`;
     const options = ['--repo', SOURCE, '--signer-workflow', signer, '--source-ref'];
-    execFileSync('gh', ['attestation', 'verify', file, ...options, `refs/tags/${version}`], {
-      stdio: ['ignore', 'ignore', 'inherit'],
-    });
+    const answer = execFileSync(
+      'gh',
+      ['attestation', 'verify', file, ...options, `refs/tags/${version}`, '--format', 'json'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 2 ** 28 },
+    );
+    const sha256 = createHash('sha256').update(readFileSync(file)).digest('hex');
+    const subjects = (JSON.parse(answer) as Attestation[]).flatMap(
+      ({ verificationResult }) => verificationResult.statement.subject,
+    );
+    if (!subjects.some(({ name, digest }) => name === basename(path) && digest.sha256 === sha256)) {
+      throw new Error(`${path} was built under another name.`);
+    }
     console.log(`${path} was built by ${SOURCE} for ${version}`);
   }
 }
