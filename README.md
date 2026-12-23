@@ -34,7 +34,7 @@ If a deployment fails, the maintainers get a message in Slack. Deploy `main` aga
 gh workflow run publish.yml --repo permitio/maven --ref main
 ```
 
-A rerun of an older deployment does nothing, because it would remove newer versions.
+Do not rerun an older deployment. It cannot replace a newer one, but it can report a failure.
 
 ## Limits
 

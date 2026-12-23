@@ -23,12 +23,17 @@ function setUp(context: TestContext) {
     ])
       .toString()
       .trim();
+  const file = join(root, 'file.txt');
   const commit = () => {
-    git('-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'change');
+    git('add', '--all', '--', 'file.txt');
+    git('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'change');
     return git('rev-parse', 'HEAD');
   };
   git('init', '--quiet');
-  const [base, head] = [commit(), commit()];
+  writeFileSync(file, 'one\n');
+  const base = commit();
+  writeFileSync(file, 'two\n');
+  const head = commit();
   const scan = (answer: { log: string; status: number }, env: Record<string, string>) => {
     const scanner = `#!/usr/bin/env bash\necho "$*" >"$0.args"\necho '${answer.log}'\nexit ${answer.status}\n`;
     writeFileSync(join(root, 'gitleaks'), scanner, { mode: 0o700 });
@@ -38,7 +43,7 @@ function setUp(context: TestContext) {
       env: { PATH: process.env['PATH'], RUNNER_TEMP: root, ...env },
     });
   };
-  return { root, git, base, head, scan };
+  return { root, file, git, commit, base, head, scan };
 }
 
 test('the commits of a pull request are scanned', (context) => {
@@ -73,6 +78,16 @@ test('a scan that read nothing or broke does not pass', (context) => {
     scan({ log: SCANNED, status: 0 }, { ...range, SCAN_HEAD: '0'.repeat(40) }).status,
     2,
   );
+});
+
+test('a pull request that only deletes a file passes', (context) => {
+  const { file, commit, head, scan } = setUp(context);
+  rmSync(file);
+  const range = { SCAN_BASE: head, SCAN_HEAD: commit() };
+  const nothing = '0 commits scanned.';
+  assert.equal(scan({ log: nothing, status: 0 }, range).status, 0);
+  assert.equal(scan({ log: nothing, status: 1 }, range).status, 2);
+  assert.equal(scan({ log: `stderr is not empty ${nothing}`, status: 0 }, range).status, 2);
 });
 
 test('a checkout without the history is refused', (context) => {
