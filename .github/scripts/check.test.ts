@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
+import { expectedMetadata } from './check.ts';
+
 const FOLDER = 'public/io/permit/permit-java';
 const JAR = `${FOLDER}/3.0.0/permit-java-3.0.0.jar`;
 const METADATA = `${FOLDER}/maven-metadata.xml`;
@@ -27,8 +29,11 @@ function setUp(context: TestContext) {
     `#!/usr/bin/env bash
 [[ "$1 $2 $4 $5" == "attestation verify --repo permitio/permit-java" ]]  || exit 1
 [[ "$6 $7" == "--signer-workflow permitio/permit-java/.github/workflows/publish.yaml" ]] || exit 1
-[[ $8 == --source-ref ]] || exit 1
-grep -qxF "$9 $(shasum -a 256 "$3" | cut -d ' ' -f 1)" "${attested}" || { echo "no attestation" >&2; exit 1; }
+[[ "$8 \${10} \${11}" == "--source-ref --format json" ]] || exit 1
+digest=$(shasum -a 256 "$3" | cut -d ' ' -f 1)
+name=$(grep -F "$9 $digest " "${attested}" | cut -d ' ' -f 3)
+[[ -n $name ]] || { echo "no attestation" >&2; exit 1; }
+printf '[{"verificationResult":{"statement":{"subject":[{"name":"other","digest":{"sha256":"0"}},{"name":"%s","digest":{"sha256":"%s"}}]}}}]' "$name" "$digest"
 `,
     { mode: 0o700 },
   );
@@ -55,17 +60,20 @@ grep -qxF "$9 $(shasum -a 256 "$3" | cut -d ' ' -f 1)" "${attested}" || { echo "
   const list = (versions: string[], artifact = 'permit-java') =>
     writeWithChecksums(
       `public/io/permit/${artifact}/maven-metadata.xml`,
-      versions.map((version) => `<version>${version}</version>`).join('\n'),
+      expectedMetadata(artifact, versions, '20261224000000'),
     );
-  const add = (version: string, { attest = true, artifact = 'permit-java' } = {}) => {
+  const attest = (version: string, name: string, body: string) => {
+    const digest = createHash('sha256').update(body).digest('hex');
+    writeFileSync(attested, `refs/tags/${version} ${digest} ${name}\n`, { flag: 'a' });
+  };
+  const add = (version: string, artifact = 'permit-java') => {
     for (const suffix of BUILT) {
-      const path = `public/io/permit/${artifact}/${version}/${artifact}-${version}${suffix}`;
-      const body = `${path} content`;
-      writeWithChecksums(path, body);
-      write(`${path}.asc`, '-----BEGIN PGP SIGNATURE-----\n');
-      const digest = createHash('sha256').update(body).digest('hex');
-      const known = readFileSync(attested, 'utf8');
-      if (attest) writeFileSync(attested, `${known}refs/tags/${version} ${digest}\n`);
+      const name = `${artifact}-${version}${suffix}`;
+      const path = `public/io/permit/${artifact}/${version}/${name}`;
+      writeWithChecksums(path, `${name} content`);
+      write(`${path}.asc`, `${name} signature`);
+      attest(version, name, `${name} content`);
+      attest(version, `${name}.asc`, `${name} signature`);
     }
   };
   const commit = () => {
@@ -88,7 +96,7 @@ grep -qxF "$9 $(shasum -a 256 "$3" | cut -d ' ' -f 1)" "${attested}" || { echo "
   commit();
   add('3.0.0');
   list(['3.0.0']);
-  return { root, write, writeWithChecksums, add, list, commit, check };
+  return { root, attested, write, writeWithChecksums, attest, add, list, commit, check };
 }
 
 test('a new version is a release, also the first one of an artifact', (context) => {
@@ -99,7 +107,7 @@ test('a new version is a release, also the first one of an artifact', (context) 
   add('3.1.0-rc.1');
   list(['3.0.0', '3.1.0-rc.1']);
   assert.equal(check().release, 'release=true');
-  add('2.3.0', { artifact: 'permit-sdk-java' });
+  add('2.3.0', 'permit-sdk-java');
   list(['2.3.0'], 'permit-sdk-java');
   assert.equal(check().release, 'release=true');
 });
@@ -145,20 +153,38 @@ test('a version cannot come together with another change', (context) => {
 });
 
 test('a file that the release workflow did not build for this version is refused', (context) => {
-  const { commit, add, list, check } = setUp(context);
-  commit();
-  add('3.1.0', { attest: false });
-  list(['3.0.0', '3.1.0']);
-  const result = check();
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /no attestation/u);
-  assert.equal(result.release, '');
+  for (const suffix of ['.jar', '-javadoc.jar', '.pom', '.module', '.jar.asc']) {
+    const { attested, commit, add, list, check } = setUp(context);
+    commit();
+    add('3.1.0');
+    list(['3.0.0', '3.1.0']);
+    const known = readFileSync(attested, 'utf8').split('\n');
+    const name = `permit-java-3.1.0${suffix}`;
+    writeFileSync(attested, known.filter((line) => !line.endsWith(` ${name}`)).join('\n'));
+    const result = check();
+    assert.equal(result.status, 1, name);
+    assert.match(result.stderr, /no attestation/u);
+    assert.equal(result.release, '');
+  }
+});
+
+test('a built file cannot take the place of another one', (context) => {
+  for (const body of ['permit-java-3.1.0-javadoc.jar content', 'other artifact']) {
+    const { commit, writeWithChecksums, attest, add, list, check } = setUp(context);
+    commit();
+    add('3.1.0');
+    list(['3.0.0', '3.1.0']);
+    attest('3.1.0', 'permit-sdk-java-3.1.0.jar', 'other artifact');
+    writeWithChecksums(JAR.replaceAll('3.0.0', '3.1.0'), body);
+    const result = check();
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /was built under another name/u);
+  }
 });
 
 for (const [name, spoil, expected] of [
   ['a wrong checksum', { path: `${JAR}.sha1`, body: 'other' }, /sha1 does not match/u],
   ['a wrong checksum of the list', { path: `${METADATA}.md5`, body: 'x' }, /md5 does not match/u],
-  ['no signature', { path: `${JAR}.asc`, body: 'other' }, /is not a signature/u],
   ['an extra file', { path: `${FOLDER}/3.0.0/extra.jar`, body: 'x' }, /unexpected.*extra\.jar/u],
   ['an unknown artifact', { path: 'public/io/permit/other/a', body: 'x' }, /unexpected.*other/u],
   ['another group', { path: 'public/io/other/a.jar', body: 'x' }, /unexpected.*io\/other/u],
@@ -172,14 +198,43 @@ for (const [name, spoil, expected] of [
   });
 }
 
-test('the version list and the folders must agree', (context) => {
-  const { list, check } = setUp(context);
-  list(['3.0.0', '3.1.0']);
-  assert.match(check().stdout, /3\.1\.0/u);
-  list([]);
-  assert.match(check().stdout, /unexpected.*3\.0\.0/u);
-  list(['../3.0.0']);
-  assert.match(check().stdout, /which is not a version/u);
+test('the version list must name exactly the published versions', (context) => {
+  const right = expectedMetadata('permit-java', ['3.0.0'], '20261224000000');
+  const spoiled = [
+    expectedMetadata('permit-java', ['3.0.0', '3.1.0'], '20261224000000'),
+    expectedMetadata('permit-sdk-java', ['3.0.0'], '20261224000000'),
+    expectedMetadata('permit-java', ['3.0.0'], 'today'),
+    right.replace('<latest>3.0.0<', '<latest>0.0.1<'),
+    right.replace('<version>3.0.0</version>', '<!-- <version>3.0.0</version> -->'),
+    `${right}anything`,
+    'anything at all',
+  ];
+  for (const body of spoiled) {
+    const { writeWithChecksums, check } = setUp(context);
+    writeWithChecksums(METADATA, body);
+    assert.match(check().stdout, /does not list exactly the versions \[3\.0\.0\]/u, body);
+  }
+});
+
+test('the version list alone cannot change', (context) => {
+  const { commit, writeWithChecksums, check } = setUp(context);
+  commit();
+  writeWithChecksums(METADATA, expectedMetadata('permit-java', ['3.0.0'], '20270101000000'));
+  assert.match(check().stdout, /must add a version/u);
+});
+
+test('the version list is ordered by number, with candidates before their release', () => {
+  const versions = ['3.10.0', '3.2.0', '3.10.0-rc.2', '3.10.0-rc.10', '3.11.0-rc.1'];
+  const xml = expectedMetadata('permit-java', versions, '20261224000000');
+  const listed = [...xml.matchAll(/<version>(.*)<\/version>/gu)].map(([, name]) => name);
+  assert.deepEqual(listed, ['3.2.0', '3.10.0-rc.2', '3.10.0-rc.10', '3.10.0', '3.11.0-rc.1']);
+  assert.match(xml, /<latest>3\.11\.0-rc\.1<\/latest>\n {4}<release>3\.10\.0<\/release>/u);
+});
+
+test('a version without a signature is refused', (context) => {
+  const { root, check } = setUp(context);
+  rmSync(join(root, `${JAR}.asc`));
+  assert.match(check().stdout, /missing \[public\/io.*permit-java-3\.0\.0\.jar\.asc\]/u);
 });
 
 test('a link cannot stand in for a file', (context) => {

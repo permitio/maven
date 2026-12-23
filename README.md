@@ -18,18 +18,21 @@ of this repository then
 The check refuses a pull request that
 
 - changes or deletes a file of a published version, since build tools keep copies of it forever
-- adds a JAR, POM or module file that the release workflow of permit-java did not build and attest
-  for the tag of that version
-- has an incomplete version, a wrong checksum or a version list that does not match the files
-- publishes a version and changes other files too
+- adds a file or a signature that the release workflow of permit-java did not build and attest under
+  that name, for the tag of that version
+- has an incomplete version, a wrong checksum, or another version list than the workflow would write
+- changes the version list without a new version, or publishes a version and changes other files too
 
-A person must approve every other change. Nobody adds a version by hand.
+An owner in [CODEOWNERS](.github/CODEOWNERS) must approve every other change, also to the check
+itself. Nobody adds a version by hand.
 
-If a deployment fails, rerun its failed jobs, or deploy `main` again with
+If a deployment fails, deploy `main` again:
 
 ```sh
 gh workflow run publish.yml --repo permitio/maven --ref main
 ```
+
+A rerun of an older deployment does nothing, because it would remove newer versions.
 
 ## Limits
 
@@ -40,13 +43,21 @@ without a change for users.
 
 ## Settings
 
-| Setting             | Value                                                                                                                                            |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Pages               | Source GitHub Actions, domain `maven.permit.io`, HTTPS only                                                                                      |
-| `github-pages`      | Allows deployments from `main` only                                                                                                              |
-| Rules for `main`    | Pull requests only, with the checks `Check` and `Test the check` and one approval of the last commit. No force pushes, no deletion and no bypass |
-| Actions             | May approve pull requests                                                                                                                        |
-| App for the release | May write contents and pull requests here. It cannot change workflows                                                                            |
+The check protects the files only together with these settings:
+
+- **Branches and tags:** only administrators and the app of the release can create or change a
+  branch, and nobody can create a tag. A new branch could bring a workflow that approves its own pull
+  request. Everybody else uses a fork. Dependabot cannot create branches either, so an administrator
+  updates the pinned actions.
+- **Rules for `main`:** pull requests only, up to date with `main`, with the checks `Check` and
+  `Test the check`, and one approval that includes a code owner and the last commit. New commits
+  dismiss approvals. No force pushes, no deletion and no bypass.
+- **Actions:** may approve pull requests, and run only pinned actions of GitHub.
+- **App of the release:** may write contents and pull requests here, but no workflows. It can neither
+  approve a change outside `public/io/` nor pass the check with a file that was not attested.
+- **Pages:** source GitHub Actions, domain `maven.permit.io`, HTTPS only. The environment
+  `github-pages` allows `main` only.
+- **permit-java:** only administrators can create version tags, since an attestation counts for a tag.
 
 ## Test the check
 
