@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Permit.io Maven repository</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font: 1.05rem/1.6 system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1.25rem; }
+      pre { overflow-x: auto; padding: 1rem; border: 1px solid; border-radius: 0.4rem; }
+    </style>
+  </head>
+  <body>
+    <h1>Permit.io Maven repository</h1>
+    <p>
+      This is the address of the Permit.io SDK for Java. It is meant for build tools, so there are no
+      pages to browse. Add it beside Maven Central, which has the dependencies of the SDK. No account
+      is needed.
+    </p>
+    <h2>Gradle</h2>
+    <pre><code>repositories {
+    mavenCentral()
+    maven {
+        url = uri("https://maven.permit.io")
+        content { includeGroup("io.permit") }
+    }
+}</code></pre>
+    <h2>Maven</h2>
+    <pre><code>&lt;repositories&gt;
+  &lt;repository&gt;
+    &lt;id&gt;permit&lt;/id&gt;
+    &lt;url&gt;https://maven.permit.io&lt;/url&gt;
+  &lt;/repository&gt;
+&lt;/repositories&gt;</code></pre>
+    <p>
+      The <a href="https://github.com/permitio/permit-java#readme">SDK's README</a> has the current
+      version and complete instructions.
+    </p>
+  </body>
+</html>

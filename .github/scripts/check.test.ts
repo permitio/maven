@@ -336,6 +336,17 @@ test('a later commit cannot deploy a version that failed the check', (context) =
   assert.match(result.stdout, /no attestation/u);
 });
 
+test('the first run on main checks every file', (context) => {
+  const { attested, write, commit, check } = setUp(context);
+  commit();
+  write('README.md', 'Other text');
+  const emptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+  assert.equal(check(emptyTree).status, 0);
+  writeFileSync(attested, '');
+  write('README.md', 'More text');
+  assert.match(check(emptyTree).stdout, /no attestation/u);
+});
+
 test('a later commit cannot deploy a changed file of a published version', (context) => {
   const { writeWithChecksums, write, commit, head, check } = setUp(context);
   commit();

@@ -1,0 +1,286 @@
+name: Check and deploy
+
+# Serves the files in public/ at https://maven.permit.io.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Repeats a deployment, for example after a failure.
+  workflow_dispatch:
+
+# A new push to a pull request stops its older run. Runs of main are never cancelled.
+concurrency:
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  test:
+    name: Test the check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Run the tests
+        run: >-
+          node --test
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/tests.tap"
+          .github/scripts/*.test.ts
+      - name: Check that no test was left out
+        env:
+          # Raise it with every new test.
+          MIN_TESTS: 48
+        run: |
+          passed=$(sed -n 's/^# pass //p' "$RUNNER_TEMP/tests.tap")
+          left_out=$(awk '/^# (skipped|todo|cancelled) / { n += $3 } END { print n + 0 }' \
+            "$RUNNER_TEMP/tests.tap")
+          if ((${passed:-0} < MIN_TESTS || left_out > 0)); then
+            echo "::error::${passed:-0} tests passed and $left_out were left out, not $MIN_TESTS and 0."
+            exit 1
+          fi
+
+  # Never in the run that deploys, since these tools come from other people.
+  tools:
+    name: Lint
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - run: .github/scripts/install-pnpm.sh
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm exec prek run --all-files --show-diff-on-failure
+
+  scan:
+    name: Scan for secrets
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: .github/scripts/install-gitleaks.sh
+      - run: .github/scripts/scan-commits.sh
+        env:
+          SCAN_BASE: ${{ github.event.pull_request.base.sha }}
+          SCAN_HEAD: ${{ github.event.pull_request.head.sha }}
+
+  dependencies:
+    name: Review dependencies
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # It leaves no comment, since the permission for one could also approve a version.
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+
+  check:
+    name: Check
+    # On another base the check would come from that branch, so its result must not count. In a
+    # stack of pull requests, github.base_ref names the base of the stack, so do not use it.
+    if: github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read # Finds the last run.
+      contents: read
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+      # A rerun of the deployment alone has a new attempt number, but uses the saved site.
+      site: site-${{ github.run_attempt }}
+    steps:
+      # A pull request must not be able to change the check that decides about it.
+      - name: Get the check from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: trusted
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Get the change
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repository
+          # A pull request needs the merge commit and its parents, and main its history.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: trusted/package.json
+          package-manager-cache: false
+      - name: Find the last commit that passed
+        id: last
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(gh api --method GET \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/runs" \
+            -f branch=main -f event=push -f status=success -f per_page=1 \
+            --jq '.workflow_runs[0].head_sha // ""')
+          # The first run compares with the empty tree of Git, so it checks every file. So does a run
+          # after 90 days without another one, because GitHub deletes older runs.
+          echo "commit=${commit:-4b825dc642cb6eb9a060e54bf8d69288fbee4904}" >>"$GITHUB_OUTPUT"
+      - name: Check the files
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_COMMIT: ${{ github.event.pull_request.head.sha }}
+          LAST: ${{ steps.last.outputs.commit }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME != pull_request && $GITHUB_REF != refs/heads/main ]]; then
+            echo "::error::Only main can be deployed."
+            exit 1
+          fi
+          node trusted/.github/scripts/check.ts repository "$LAST"
+      - name: Save the site
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          name: site-${{ github.run_attempt }}
+          path: repository/public
+
+  approve:
+    name: Approve a new version
+    needs: [test, check, scan]
+    # The check proved where the files come from. Every other change needs a person.
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' &&
+      needs.check.outputs.release == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Approve the commit that was checked
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/reviews" --method POST --silent \
+            -f event=APPROVE -f commit_id="$COMMIT" \
+            -f body='Only adds versions that the release workflow of permit-java built.'
+
+  # The only check that main requires. GitHub counts a skipped check as passed, so it always runs.
+  ci:
+    # A pull request to another branch must not get a green CI for a commit that main sees later.
+    name: ${{ github.event.pull_request.base.ref == 'main' && 'CI' || 'CI (not for main)' }}
+    if: always() && github.event_name == 'pull_request'
+    needs: [test, tools, scan, dependencies, check, approve]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # This is no script of the repository, since a pull request could bring its own.
+      - name: Check how the other jobs ended
+        env:
+          JOBS: ${{ toJSON(needs) }}
+          INTO_MAIN: ${{ github.event.pull_request.base.ref == 'main' }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          jq --raw-output 'to_entries[] | "\(.key): \(.value.result)"' <<<"$JOBS"
+          if ! jq --exit-status --argjson main "$INTO_MAIN" --argjson fork "$IS_FORK" '
+            (.check.outputs.release == "true" and ($fork | not)) as $approved
+            | map_values(.result) == {
+                test: "success",
+                tools: "success",
+                scan: "success",
+                dependencies: "success",
+                check: (if $main then "success" else "skipped" end),
+                approve: (if $approved then "success" else "skipped" end)
+              }' <<<"$JOBS" >/dev/null; then
+            echo "::error::A job did not end as it must."
+            exit 1
+          fi
+
+  deploy:
+    name: Deploy to maven.permit.io
+    needs: [test, check]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # One after the other. None is cancelled, since the last one may not be the newest.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+      queue: max
+    # The only job that can write to Pages. It runs no code of this repository.
+    permissions:
+      contents: read
+      id-token: write
+      pages: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      # A late or repeated deployment of an older commit would remove newer versions.
+      - name: Check that the site is the newest
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ $main == "$GITHUB_SHA" ]]; then
+            echo "newest=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::warning::main has moved on to $main. The run of that commit deploys it."
+          fi
+      - name: Deploy the saved site
+        id: deploy
+        if: steps.newest.outputs.newest == 'true'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ needs.check.outputs.site }}
+
+  alert:
+    name: Report a failure
+    needs: [test, check, deploy]
+    if: >-
+      always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - run: .github/scripts/alert.sh
+        env:
+          TEXT: 'permitio/maven: a check or the deployment to maven.permit.io failed.'
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
