@@ -153,12 +153,16 @@ test('only main is deployed, and only after the check', () => {
   );
 });
 
-test('every message goes to the R&D channel', () => {
-  const webhooks = jobs.flatMap(([, { steps }]) =>
-    steps.flatMap(({ env }) => env?.['WEBHOOK'] ?? []),
-  );
-  const channel = '${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}';
-  assert.deepEqual(webhooks, [channel, channel]);
+function webhooks(workflow: Workflow): readonly string[] {
+  const steps = Object.values(workflow.jobs).flatMap((each) => each.steps);
+  return steps.flatMap(({ env }) => env?.['WEBHOOK'] ?? []);
+}
+
+test('deployment messages go to the R&D channel, security messages to the security channel', () => {
+  assert.deepEqual(webhooks(publish), ['${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}']);
+  assert.deepEqual(webhooks(security), [
+    '${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}',
+  ]);
 });
 
 test('every action is one of GitHub, pinned to a commit, and every job ends', () => {
