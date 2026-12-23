@@ -22,7 +22,8 @@ version. The [security policy of permit-java][policy] says which versions of the
 
 ## Checking a download
 
-The release workflow of permit-java attests every file, so you can check where one comes from:
+The release workflow of permit-java attests every file it builds and every signature, so you can
+check where one comes from:
 
 ```sh
 gh attestation verify permit-java-3.0.0.jar --repo permitio/permit-java

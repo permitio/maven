@@ -22,6 +22,14 @@ status=0
 "$RUNNER_TEMP/gitleaks" git --no-banner --redact --config .gitleaks.toml \
   --log-opts="--pretty=medium $range" --exit-code 10 >"$log" 2>&1 || status=$?
 # Gitleaks can return success after its git subprocess fails. Require positive scan evidence.
+# It counts no commit that only deletes files or changes modes.
+if ((status == 0)) && grep -Eq '(^|[^0-9])0 commits scanned' "$log" && ! grep -q 'stderr is not empty' "$log"; then
+  added=$(git log --format= --numstat "$range" | awk '$1 > 0 { n++ } END { print n + 0 }')
+  if ((added == 0)); then
+    echo "No text was added in $range."
+    exit 0
+  fi
+fi
 if grep -q 'stderr is not empty' "$log" || ! grep -Eq '[1-9][0-9]* commits? scanned' "$log"; then
   echo "::error::Gitleaks did not scan the commits. Check the checkout and scanner." >&2
   exit 2

@@ -27,6 +27,15 @@ function setUp(context: TestContext) {
   writeFileSync(
     join(temp, 'bin/gh'),
     `#!/usr/bin/env bash
+if [[ $1 == api ]]; then
+  [[ "$2 $3 $4" == "repos/permitio/maven/compare/"*"...main --jq .status" ]] || exit 1
+  base=\${2#repos/permitio/maven/compare/} base=\${base%...main}
+  cd "${root}" || exit 1
+  if [[ $base == $(git rev-parse main) ]]; then echo identical
+  elif git merge-base --is-ancestor "$base" main; then echo ahead
+  else echo diverged; fi
+  exit
+fi
 [[ "$1 $2 $4 $5" == "attestation verify --repo permitio/permit-java" ]]  || exit 1
 [[ "$6 $7" == "--signer-workflow permitio/permit-java/.github/workflows/publish.yaml" ]] || exit 1
 [[ "$8 \${10} \${11}" == "--source-ref --format json" ]] || exit 1
@@ -80,28 +89,55 @@ printf '[{"verificationResult":{"statement":{"subject":[{"name":"other","digest"
     git('add', '--all');
     git('-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'change');
   };
-  /** Commit the change and return what the check says about it, and all after `passed`. */
-  const check = (passed = '') => {
-    commit();
+  /** Return what the check says about the last commit, or about the pull request of a head. */
+  const run = ({ passed = '', pullRequest = '' } = {}) => {
     writeFileSync(output, '');
     const result = spawnSync(
       process.execPath,
       [join(import.meta.dirname, 'check.ts'), root, passed],
       {
         encoding: 'utf8',
-        env: { PATH: `${join(temp, 'bin')}:${process.env['PATH']}`, GITHUB_OUTPUT: output },
+        env: {
+          PATH: `${join(temp, 'bin')}:${process.env['PATH']}`,
+          GITHUB_OUTPUT: output,
+          HEAD_COMMIT: pullRequest,
+        },
       },
     );
     return { ...result, release: readFileSync(output, 'utf8').trim() };
   };
-  git('init', '--quiet');
+  /** Commit the change and return what the check says about it, and all after `passed`. */
+  const check = (passed = '') => {
+    commit();
+    return run({ passed });
+  };
+  git('init', '--quiet', '-b', 'main');
   write('README.md', 'Maven repository');
   write('public/index.html', 'Maven repository');
   commit();
   add('3.0.0');
   list(['3.0.0']);
   const head = () => git('rev-parse', 'HEAD').toString().trim();
-  return { root, attested, write, writeWithChecksums, attest, add, list, commit, head, check };
+  /** Merge a branch as GitHub does for a pull request, without moving the current branch. */
+  const merge = (branch: string) => {
+    git('switch', '--quiet', '--detach');
+    git('-c', 'commit.gpgsign=false', 'merge', '--quiet', '--no-ff', '-m', 'merge', branch);
+  };
+  return {
+    root,
+    attested,
+    git,
+    write,
+    writeWithChecksums,
+    attest,
+    add,
+    list,
+    commit,
+    head,
+    merge,
+    run,
+    check,
+  };
 }
 
 test('a new version is a release, also the first one of an artifact', (context) => {
@@ -115,6 +151,55 @@ test('a new version is a release, also the first one of an artifact', (context) 
   add('2.3.0', 'permit-sdk-java');
   list(['2.3.0'], 'permit-sdk-java');
   assert.equal(check().release, 'release=true');
+});
+
+test('a pull request based on main can add a version, also when main moves on', (context) => {
+  const { git, add, list, write, commit, head, merge, run } = setUp(context);
+  commit();
+  git('switch', '--quiet', '-c', 'release');
+  add('3.1.0');
+  list(['3.0.0', '3.1.0']);
+  commit();
+  const pullRequest = head();
+  git('switch', '--quiet', 'main');
+  merge('release');
+  assert.equal(run({ pullRequest }).release, 'release=true');
+  const checked = head();
+  git('switch', '--quiet', 'main');
+  write('README.md', 'Other text');
+  commit();
+  git('switch', '--quiet', '--detach', checked);
+  assert.equal(run({ pullRequest }).release, 'release=true');
+  // An approval must name the commit that was checked.
+  const other = run({ pullRequest: git('rev-parse', 'main').toString().trim() });
+  assert.equal(other.status, 1);
+  assert.match(other.stdout, /not the merge commit of this pull request/u);
+});
+
+test('a pull request cannot hide the changes of the one below it', (context) => {
+  const { git, add, list, write, writeWithChecksums, commit, head, merge, run } = setUp(context);
+  commit();
+  git('switch', '--quiet', '-c', 'weak');
+  writeWithChecksums(JAR, 'replaced');
+  commit();
+  git('switch', '--quiet', 'main');
+  write('README.md', 'Other text');
+  commit();
+  // The pull request below goes from main to weak, so the base of the upper one is main.
+  git('switch', '--quiet', 'weak');
+  merge('main');
+  git('switch', '--quiet', '-c', 'below');
+  git('switch', '--quiet', '-c', 'evil');
+  add('3.1.0');
+  list(['3.0.0', '3.1.0']);
+  commit();
+  const pullRequest = head();
+  git('switch', '--quiet', 'below');
+  merge('evil');
+  assert.equal(run().release, 'release=true');
+  const result = run({ pullRequest });
+  assert.equal(result.release, '');
+  assert.match(result.stdout, /not based on main/u);
 });
 
 test('another change is allowed but needs a person', (context) => {

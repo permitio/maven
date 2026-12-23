@@ -35,6 +35,29 @@ export function changesSince(root: string, base = 'HEAD^1'): Change[] {
   return changes;
 }
 
+/**
+ * Check that the merge commit of a pull request joins its head with main, and with nothing else. In
+ * a stack of pull requests, the first parent can also hold the changes of the one below, which a
+ * comparison with that parent does not show.
+ */
+export function checkParents(root: string, head: string): void {
+  const line = execFileSync('git', ['-C', root, 'rev-list', '--parents', '-1', 'HEAD'], {
+    encoding: 'utf8',
+  });
+  const [, base = '', ...merged] = line.trim().split(' ');
+  if (merged.length !== 1 || merged[0] !== head) {
+    throw new Error('The last commit is not the merge commit of this pull request.');
+  }
+  const status = execFileSync(
+    'gh',
+    ['api', `repos/permitio/maven/compare/${base}...main`, '--jq', '.status'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  ).trim();
+  if (status !== 'identical' && status !== 'ahead') {
+    throw new Error(`The pull request is not based on main, since ${base} is not part of it.`);
+  }
+}
+
 /** Refuse a change to a published file. */
 export function checkUnchanged(changes: readonly Change[]): void {
   for (const { status, path } of changes) {
@@ -196,6 +219,8 @@ if (import.meta.main) {
     // A run on main also gets the last commit that passed, since a later commit must not deploy a
     // version that failed the check.
     const [root = '.', passed = ''] = process.argv.slice(2);
+    const head = process.env['HEAD_COMMIT'];
+    if (head) checkParents(root, head);
     const changes = changesSince(root);
     if (changes.length === 0) throw new Error('The last commit changes no file to check.');
     const unchecked = passed === '' ? changes : changesSince(root, passed);

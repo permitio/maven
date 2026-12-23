@@ -17,7 +17,8 @@ pnpm exec prek install
 
 ## Checks
 
-The tests need `git` and [yq](https://github.com/mikefarah/yq). Run both commands before you push:
+The tests need `git`, [jq](https://jqlang.org) and [yq](https://github.com/mikefarah/yq). Run both
+commands before you push:
 
 ```sh
 pnpm test
