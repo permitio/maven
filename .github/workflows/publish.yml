@@ -2,7 +2,9 @@ name: Check and deploy
 
 # Serves the files in public/ at https://maven.permit.io.
 on:
+  # A pull request to another branch would be checked with the script of that branch.
   pull_request:
+    branches: [main]
   push:
     branches: [main]
   # Repeats a deployment, for example after a failure.
@@ -66,7 +68,12 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node trusted/.github/scripts/check.ts repository
+        run: |
+          if [[ $GITHUB_EVENT_NAME != pull_request && $GITHUB_REF != refs/heads/main ]]; then
+            echo "::error::Only main can be deployed."
+            exit 1
+          fi
+          node trusted/.github/scripts/check.ts repository
       - name: Save the site
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
@@ -102,20 +109,35 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # Never cancel a deployment, which could leave the site half updated.
+    # One after the other. None is cancelled, since the last one may not be the newest.
     concurrency:
       group: pages
       cancel-in-progress: false
+      queue: max
     # The only job that can write to Pages. It runs no code of this repository.
     permissions:
+      contents: read
       id-token: write
       pages: write
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
+      # A late or repeated deployment of an older commit would remove newer versions.
+      - name: Check that the site is the newest
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ $main == "$GITHUB_SHA" ]]; then
+            echo "newest=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::warning::main has moved on to $main. The run of that commit deploys it."
+          fi
       - name: Deploy the saved site
         id: deploy
+        if: steps.newest.outputs.newest == 'true'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         with:
           artifact_name: ${{ needs.check.outputs.site }}
