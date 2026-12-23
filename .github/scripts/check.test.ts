@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
-import { expectedMetadata } from './check.ts';
+import { expectedMetadata } from '#scripts/check';
 
 const FOLDER = 'public/io/permit/permit-java';
 const JAR = `${FOLDER}/3.0.0/permit-java-3.0.0.jar`;
@@ -80,14 +80,18 @@ printf '[{"verificationResult":{"statement":{"subject":[{"name":"other","digest"
     git('add', '--all');
     git('-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'change');
   };
-  /** Commit the change and return what the check says about it. */
-  const check = () => {
+  /** Commit the change and return what the check says about it, and all after `passed`. */
+  const check = (passed = '') => {
     commit();
     writeFileSync(output, '');
-    const result = spawnSync(process.execPath, [join(import.meta.dirname, 'check.ts'), root], {
-      encoding: 'utf8',
-      env: { PATH: `${join(temp, 'bin')}:${process.env['PATH']}`, GITHUB_OUTPUT: output },
-    });
+    const result = spawnSync(
+      process.execPath,
+      [join(import.meta.dirname, 'check.ts'), root, passed],
+      {
+        encoding: 'utf8',
+        env: { PATH: `${join(temp, 'bin')}:${process.env['PATH']}`, GITHUB_OUTPUT: output },
+      },
+    );
     return { ...result, release: readFileSync(output, 'utf8').trim() };
   };
   git('init', '--quiet');
@@ -96,7 +100,8 @@ printf '[{"verificationResult":{"statement":{"subject":[{"name":"other","digest"
   commit();
   add('3.0.0');
   list(['3.0.0']);
-  return { root, attested, write, writeWithChecksums, attest, add, list, commit, check };
+  const head = () => git('rev-parse', 'HEAD').toString().trim();
+  return { root, attested, write, writeWithChecksums, attest, add, list, commit, head, check };
 }
 
 test('a new version is a release, also the first one of an artifact', (context) => {
@@ -122,9 +127,10 @@ test('another change is allowed but needs a person', (context) => {
 });
 
 test('a repository without versions passes', (context) => {
-  const { root, commit, check } = setUp(context);
+  const { root, write, commit, check } = setUp(context);
   rmSync(join(root, 'public/io'), { recursive: true });
   commit();
+  write('public/index.html', 'Other text');
   assert.equal(check().release, 'release=false');
 });
 
@@ -163,7 +169,7 @@ test('a file that the release workflow did not build for this version is refused
     writeFileSync(attested, known.filter((line) => !line.endsWith(` ${name}`)).join('\n'));
     const result = check();
     assert.equal(result.status, 1, name);
-    assert.match(result.stderr, /no attestation/u);
+    assert.match(result.stdout, /no attestation/u);
     assert.equal(result.release, '');
   }
 });
@@ -229,6 +235,58 @@ test('the version list is ordered by number, with candidates before their releas
   const listed = [...xml.matchAll(/<version>(.*)<\/version>/gu)].map(([, name]) => name);
   assert.deepEqual(listed, ['3.2.0', '3.10.0-rc.2', '3.10.0-rc.10', '3.10.0', '3.11.0-rc.1']);
   assert.match(xml, /<latest>3\.11\.0-rc\.1<\/latest>\n {4}<release>3\.10\.0<\/release>/u);
+});
+
+test('a later commit cannot deploy a version that failed the check', (context) => {
+  const { attested, write, add, list, commit, head, check } = setUp(context);
+  commit();
+  const passed = head();
+  add('3.1.0');
+  list(['3.0.0', '3.1.0']);
+  writeFileSync(attested, '');
+  commit();
+  write('README.md', 'Other text');
+  const result = check(passed);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /no attestation/u);
+});
+
+test('a later commit cannot deploy a changed file of a published version', (context) => {
+  const { writeWithChecksums, write, commit, head, check } = setUp(context);
+  commit();
+  const passed = head();
+  writeWithChecksums(JAR, 'replaced');
+  commit();
+  write('README.md', 'Other text');
+  assert.match(check(passed).stdout, /is published, so it cannot be changed or deleted/u);
+});
+
+test('a repeated run of a commit that passed passes again', (context) => {
+  const { write, commit, check } = setUp(context);
+  commit();
+  write('README.md', 'Other text');
+  assert.equal(check('HEAD').status, 0);
+});
+
+test('a commit without a change is refused, since nothing was checked', (context) => {
+  const { commit, check } = setUp(context);
+  commit();
+  assert.match(check().stdout, /changes no file to check/u);
+});
+
+test('a file name cannot give the workflow a command', (context) => {
+  const { write, check } = setUp(context);
+  write(`${FOLDER}/3.0.0/x\n::warning::injected`, 'x');
+  const { status, stdout } = check();
+  assert.equal(status, 1);
+  assert.deepEqual(
+    stdout
+      .split('\n')
+      .filter((line) => line.startsWith('::'))
+      .map((line) => line.slice(0, 9)),
+    ['::error::'],
+  );
+  assert.match(stdout, /x%0A::warning::injected/u);
 });
 
 test('a version without a signature is refused', (context) => {

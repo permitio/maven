@@ -1,0 +1,17 @@
+# Local configuration and credentials. Do not ignore *.jar or *.asc, which this repository publishes.
+.env*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.tfstate*
+credentials*
+.npmrc
+.pypirc
+
+# Local files
+.DS_Store
+node_modules/
