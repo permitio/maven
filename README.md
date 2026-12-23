@@ -59,7 +59,8 @@ The check protects the files only together with these settings:
 - **App of the release:** may write contents and pull requests here, but no workflows. It can neither
   approve a change outside `public/io/` nor pass the check with a file that was not attested.
 - **Pages:** source GitHub Actions, domain `maven.permit.io`, HTTPS only. The environment
-  `github-pages` allows `main` only.
+  `github-pages` allows `main` only. The organization has verified `permit.io`, so nobody else can
+  claim the address.
 - **permit-java:** only administrators can create version tags, since an attestation counts for a tag.
 
 ## Contributing

@@ -1,0 +1,69 @@
+name: Security
+
+# GitHub stops the schedule after 60 days without a commit. Until the next one, there is nothing new
+# to scan, and Dependabot still reports vulnerable tools.
+on:
+  schedule:
+    - cron: '12 8 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  history:
+    name: Scan all commits for secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: .github/scripts/install-gitleaks.sh
+      - run: .github/scripts/scan-commits.sh
+
+  audit:
+    name: Audit the tools
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - run: .github/scripts/install-pnpm.sh
+      - run: pnpm audit --audit-level=moderate
+
+  alert:
+    name: Report a finding
+    needs: [history, audit]
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - run: .github/scripts/alert.sh
+        env:
+          TEXT: 'permitio/maven: the weekly scan found a problem or did not finish.'
+          WEBHOOK: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
