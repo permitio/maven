@@ -1,0 +1,23 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+indent_style = space
+indent_size = 2
+max_line_length = 100
+trim_trailing_whitespace = true
+insert_final_newline = true
+
+[*.{html,md}]
+max_line_length = off
+
+# Published files never change.
+[public/io/**]
+charset = unset
+end_of_line = unset
+indent_style = unset
+indent_size = unset
+max_line_length = unset
+trim_trailing_whitespace = unset
+insert_final_newline = unset

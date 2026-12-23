@@ -20,11 +20,14 @@ export interface Change {
   readonly path: string;
 }
 
-/** List what the last commit changed. For a pull request, that is GitHub's merge commit. */
-export function lastChanges(root: string): Change[] {
+/**
+ * List what changed after a commit. Without one, that is what the last commit changed. For a pull
+ * request, the last commit is GitHub's merge commit.
+ */
+export function changesSince(root: string, base = 'HEAD^1'): Change[] {
   const git = (...args: string[]) =>
     execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 2 ** 28 });
-  const fields = git('diff', '--no-renames', '--name-status', '-z', 'HEAD^1', 'HEAD').split('\0');
+  const fields = git('diff', '--no-renames', '--name-status', '-z', base, 'HEAD').split('\0');
   const changes: Change[] = [];
   for (let index = 0; index + 1 < fields.length; index += 2) {
     changes.push({ status: fields[index] ?? '', path: fields[index + 1] ?? '' });
@@ -32,17 +35,18 @@ export function lastChanges(root: string): Change[] {
   return changes;
 }
 
-/**
- * Refuse a change to a published file.
- * @returns whether the change only publishes versions, so that no person has to approve it.
- */
-export function isRelease(changes: readonly Change[]): boolean {
-  const releases = changes.filter(({ path }) => path.startsWith(RELEASES));
-  for (const { status, path } of releases) {
-    if (status !== 'A' && !(status === 'M' && METADATA.test(path))) {
+/** Refuse a change to a published file. */
+export function checkUnchanged(changes: readonly Change[]): void {
+  for (const { status, path } of changes) {
+    if (path.startsWith(RELEASES) && status !== 'A' && !(status === 'M' && METADATA.test(path))) {
       throw new Error(`${path} is published, so it cannot be changed or deleted.`);
     }
   }
+}
+
+/** Whether the change only publishes versions, so that no person has to approve it. */
+export function isRelease(changes: readonly Change[]): boolean {
+  const releases = changes.filter(({ path }) => path.startsWith(RELEASES));
   if (releases.length > 0 && releases.length < changes.length) {
     throw new Error('Publish a version and change other files in separate pull requests.');
   }
@@ -174,7 +178,7 @@ export function checkOrigin(root: string, changes: readonly Change[]): void {
     const answer = execFileSync(
       'gh',
       ['attestation', 'verify', file, ...options, `refs/tags/${version}`, '--format', 'json'],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 2 ** 28 },
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 2 ** 28 },
     );
     const sha256 = createHash('sha256').update(readFileSync(file)).digest('hex');
     const subjects = (JSON.parse(answer) as Attestation[]).flatMap(
@@ -189,17 +193,27 @@ export function checkOrigin(root: string, changes: readonly Change[]): void {
 
 if (import.meta.main) {
   try {
-    const [root = '.'] = process.argv.slice(2);
-    const changes = lastChanges(root);
+    // A run on main also gets the last commit that passed, since a later commit must not deploy a
+    // version that failed the check.
+    const [root = '.', passed = ''] = process.argv.slice(2);
+    const changes = changesSince(root);
+    if (changes.length === 0) throw new Error('The last commit changes no file to check.');
+    const unchecked = passed === '' ? changes : changesSince(root, passed);
+    checkUnchanged(unchecked);
     const release = isRelease(changes);
     if (readdirSync(join(root, 'public')).includes('io')) checkRepository(root);
-    checkOrigin(root, changes);
+    checkOrigin(root, unchecked);
     if (process.env['GITHUB_OUTPUT']) {
       appendFileSync(process.env['GITHUB_OUTPUT'], `release=${release}\n`);
     }
     console.log(release ? 'This change only adds versions.' : 'This change publishes no version.');
   } catch (error) {
-    console.log(`::error::${error instanceof Error ? error.message : String(error)}`);
+    // A file name can contain a line break, which could start a command to the workflow.
+    const message = (error instanceof Error ? error.message : String(error))
+      .replaceAll('%', '%25')
+      .replaceAll('\r', '%0D')
+      .replaceAll('\n', '%0A');
+    console.log(`::error::${message}`);
     process.exitCode = 1;
   }
 }
