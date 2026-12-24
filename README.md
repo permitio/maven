@@ -36,6 +36,12 @@ gh workflow run publish.yml --repo permitio/maven --ref main
 
 Do not rerun an older deployment. It cannot replace a newer one, but it can report a failure.
 
+## Signing key
+
+The public key for the signatures of the files is at <https://maven.permit.io/permit-release-key.asc>
+and has the fingerprint `505830B38B1583642E84E1BC188D05DA3F458CA6`. Versions up to 2.2.5 were signed
+with an older key.
+
 ## Limits
 
 GitHub Pages serves at most 1 GB, which is enough for about 200 versions, and about 100 GB of

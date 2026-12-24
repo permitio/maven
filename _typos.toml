@@ -1,3 +1,3 @@
 [files]
-# The lockfile is generated, and published files never change.
-extend-exclude = ["pnpm-lock.yaml", "public/io/"]
+# The lockfile and the key are generated, and published files never change.
+extend-exclude = ["pnpm-lock.yaml", "public/io/", "public/permit-release-key.asc"]
