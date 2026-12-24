@@ -1,0 +1,185 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "io.permit",
+    "module": "permit-sdk-java",
+    "version": "2.3.0-rc.1",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.9.4"
+    }
+  },
+  "variants": [
+    {
+      "name": "apiElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.version": 8,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "com.google.code.gson",
+          "module": "gson",
+          "version": {
+            "requires": "2.15.0"
+          }
+        },
+        {
+          "group": "org.slf4j",
+          "module": "slf4j-api",
+          "version": {
+            "requires": "1.7.36"
+          }
+        }
+      ],
+      "dependencyConstraints": [
+        {
+          "group": "org.jetbrains",
+          "module": "annotations",
+          "version": {
+            "requires": "26.1.0"
+          }
+        },
+        {
+          "group": "com.google.errorprone",
+          "module": "error_prone_annotations",
+          "version": {
+            "requires": "2.54.0"
+          }
+        },
+        {
+          "group": "org.jspecify",
+          "module": "jspecify",
+          "version": {
+            "requires": "1.0.1"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "permit-sdk-java-2.3.0-rc.1.jar",
+          "url": "permit-sdk-java-2.3.0-rc.1.jar",
+          "size": 234316,
+          "sha512": "c80a1bb3d3ca8ec22bda849769aff181d77b0191a92ac9e46cc4a8403e87ad18f09805e43f68a63e6a7874360162430de0e9f238bf3f164e05d95e69c9d617f5",
+          "sha256": "02ff2b373c86459168289d79c43fdc4751f7655b4386ac56b07d6b28e61c495b",
+          "sha1": "7a00e91efee25ba32ce1dd26a6a197b32cf7ed56",
+          "md5": "12af0dcc4951af1f616c10f08d823ba9"
+        }
+      ]
+    },
+    {
+      "name": "runtimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.version": 8,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp",
+          "version": {
+            "requires": "4.12.1"
+          }
+        },
+        {
+          "group": "com.google.code.gson",
+          "module": "gson",
+          "version": {
+            "requires": "2.15.0"
+          }
+        },
+        {
+          "group": "org.slf4j",
+          "module": "slf4j-api",
+          "version": {
+            "requires": "1.7.36"
+          }
+        }
+      ],
+      "dependencyConstraints": [
+        {
+          "group": "org.jetbrains",
+          "module": "annotations",
+          "version": {
+            "requires": "26.1.0"
+          }
+        },
+        {
+          "group": "com.google.errorprone",
+          "module": "error_prone_annotations",
+          "version": {
+            "requires": "2.54.0"
+          }
+        },
+        {
+          "group": "org.jspecify",
+          "module": "jspecify",
+          "version": {
+            "requires": "1.0.1"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "permit-sdk-java-2.3.0-rc.1.jar",
+          "url": "permit-sdk-java-2.3.0-rc.1.jar",
+          "size": 234316,
+          "sha512": "c80a1bb3d3ca8ec22bda849769aff181d77b0191a92ac9e46cc4a8403e87ad18f09805e43f68a63e6a7874360162430de0e9f238bf3f164e05d95e69c9d617f5",
+          "sha256": "02ff2b373c86459168289d79c43fdc4751f7655b4386ac56b07d6b28e61c495b",
+          "sha1": "7a00e91efee25ba32ce1dd26a6a197b32cf7ed56",
+          "md5": "12af0dcc4951af1f616c10f08d823ba9"
+        }
+      ]
+    },
+    {
+      "name": "javadocElements",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "javadoc",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "permit-sdk-java-2.3.0-rc.1-javadoc.jar",
+          "url": "permit-sdk-java-2.3.0-rc.1-javadoc.jar",
+          "size": 4443430,
+          "sha512": "4e64ba7975e3c514a4d5c70f57f1295246b620b8e538c07a430750723c73e1043cbc3965dbe9ff9e115b3717d7c610813132b5e3fe72549ba8807dbc5eeb23a1",
+          "sha256": "9e0aa4344eed39c88c2afbb5915938f38e13f278e09b7ce40a6ddf9f52e9f121",
+          "sha1": "6836ef878ffb16ed76b66ea5fcd276a7ab9eb264",
+          "md5": "e561b239e39f0cb1803466795e4c56cc"
+        }
+      ]
+    },
+    {
+      "name": "sourcesElements",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "permit-sdk-java-2.3.0-rc.1-sources.jar",
+          "url": "permit-sdk-java-2.3.0-rc.1-sources.jar",
+          "size": 171807,
+          "sha512": "01d6b64d04970670ae8263b0de303891df5d0bb79f07ba1c21ac80e55e865a6ea8fbfa4fdab216d1a936362e283f2e08f512649cf40c102050e1acd5ee833f8c",
+          "sha256": "c2082c2e9efbdfbd3106a1a5ba7ed27d5170adfdb5139a23fd4bbec5fc09c89b",
+          "sha1": "8c81463be888910e6ebbfc5f60a920b85b3b4196",
+          "md5": "0d13fc6c28610ecb75188c3f4ed5ee0b"
+        }
+      ]
+    }
+  ]
+}
