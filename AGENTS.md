@@ -19,7 +19,8 @@ pnpm exec prek run --all-files
   Node.js, since it runs without installed packages, and test every rule by breaking it.
 - Only the job `Approve a new version` may have `pull-requests: write`, and only the deployment may
   write to Pages. Neither runs code of this repository.
-- Pin every action to a commit with its version. Only actions of GitHub can run here.
+- Pin every action to a commit with its version. Only actions of GitHub and of this organization
+  can run here. The jobs that alert use `permitio/actions/slack-notify`, and no other job does.
 - The protection depends on the [settings](README.md#settings). Update that list with every change.
 - This repository is public. Leave internal names, customers and session links out of code, commits
   and pull requests.

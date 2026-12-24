@@ -59,8 +59,8 @@ The check protects the files only together with these settings:
 - **Rules for `main`:** pull requests only, up to date with `main`, with the check `CI`, and one
   approval that includes a code owner and the last commit. New commits dismiss approvals. No force
   pushes, no deletion and no bypass.
-- **Actions:** may approve pull requests, and run only pinned actions of GitHub. A maintainer starts
-  the workflows of a pull request from outside.
+- **Actions:** may approve pull requests, and run only pinned actions of GitHub and of this
+  organization. A maintainer starts the workflows of a pull request from outside.
 - **Security:** secret scanning with push protection, private reports, CodeQL and Dependabot alerts.
 - **App of the release:** may write contents and pull requests here, but no workflows. It can neither
   approve a change outside `public/io/` nor pass the check with a file that was not attested.

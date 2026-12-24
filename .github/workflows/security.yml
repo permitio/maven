@@ -56,14 +56,34 @@ jobs:
       (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
+    permissions: {}
+    env:
+      TEXT: 'permitio/maven: the weekly scan found a problem or did not finish.'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Post to Slack
+        id: post
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d # v1.0.0
         with:
-          persist-credentials: false
-          sparse-checkout: .github
-      - run: .github/scripts/alert.sh
+          webhook-url: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+          message: checks
+          needs: ${{ toJSON(needs) }}
+          config: |
+            {
+              "title": "The weekly scan",
+              "allow-skipped": true,
+              "when-failed": "It found a problem or did not finish."
+            }
+      - name: Say in the log what nobody was told
+        if: always() && steps.post.outputs.outcome == 'not-configured'
+        run: 'echo "::error::The Slack webhook is not set, so nobody was told: $TEXT"'
+      # Without an outcome the action did not start. If GitHub cannot download it, no step runs.
+      - name: Post that the message was not posted
+        if: always() && steps.post.outputs.outcome == ''
         env:
-          TEXT: 'permitio/maven: the weekly scan found a problem or did not finish.'
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           WEBHOOK: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+        run: |
+          jq -n --arg text ":rotating_light: $TEXT <$RUN|View the run>" '{text: $text}' |
+            curl --fail --silent --show-error --proto '=https' --max-time 20 --retry 3 \
+              --header 'Content-Type: application/json' --data-binary @- \
+              --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null
