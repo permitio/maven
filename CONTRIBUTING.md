@@ -27,3 +27,11 @@ pnpm exec prek run --all-files
 
 A change to the check needs a test that fails without it. The check of a pull request comes from
 `main`, so your change takes effect only after the merge.
+
+## Slack messages
+
+The job `alert` of [publish.yml](.github/workflows/publish.yml) and of
+[security.yml](.github/workflows/security.yml) posts to Slack with
+[`permitio/actions/slack-notify`](https://github.com/permitio/actions/tree/main/slack-notify). To
+change a message, edit its `config`. With `dry-run: true` the step posts nothing and has the message
+in its output `payload`.

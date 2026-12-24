@@ -1,12 +1,15 @@
 // The protection of the published files depends on these facts of the workflows.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
 interface Step {
   readonly env?: Readonly<Record<string, string>>;
   readonly id?: string;
+  readonly if?: string;
   readonly name?: string;
   readonly run?: string;
   readonly uses?: string;
@@ -14,6 +17,7 @@ interface Step {
 }
 
 interface Job {
+  readonly env?: Readonly<Record<string, string>>;
   readonly if?: string;
   readonly name: string;
   readonly needs?: readonly string[];
@@ -153,23 +157,99 @@ test('only main is deployed, and only after the check', () => {
   );
 });
 
-function webhooks(workflow: Workflow): readonly string[] {
-  const steps = Object.values(workflow.jobs).flatMap((each) => each.steps);
-  return steps.flatMap(({ env }) => env?.['WEBHOOK'] ?? []);
-}
+const alerts = [
+  {
+    alert: publish.jobs['alert'],
+    webhook: '${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}',
+    text: 'permitio/maven: a check or the deployment to maven.permit.io failed.',
+  },
+  {
+    alert: security.jobs['alert'],
+    webhook: '${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}',
+    text: 'permitio/maven: the weekly scan found a problem or did not finish.',
+  },
+];
 
 test('deployment messages go to the R&D channel, security messages to the security channel', () => {
-  assert.deepEqual(webhooks(publish), ['${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}']);
-  assert.deepEqual(webhooks(security), [
-    '${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}',
-  ]);
+  for (const { alert, webhook } of alerts) {
+    const [post, , last] = alert?.steps ?? [];
+    assert.equal(post?.with?.['webhook-url'], webhook);
+    assert.equal(last?.env?.['WEBHOOK'], webhook);
+  }
+  const secrets = JSON.stringify([publish, security]).match(/secrets\.\w+/gu);
+  assert.equal(secrets?.length, 4, 'no other job reads a secret');
 });
 
-test('every action is one of GitHub, pinned to a commit, and every job ends', () => {
+test('an alert that is not posted fails, and the log or the last step says what it was', () => {
+  for (const { alert, text, webhook } of alerts) {
+    assert.deepEqual(alert?.permissions, {});
+    assert.equal(alert.steps.length, 3);
+    const [post, log, last] = alert.steps;
+    assert.equal(post?.id, 'post');
+    const { config, ...options } = post.with ?? {};
+    assert.doesNotThrow(() => JSON.parse(String(config)));
+    assert.deepEqual(
+      options,
+      { 'webhook-url': webhook, message: 'checks', needs: '${{ toJSON(needs) }}' },
+      'a dry run posts nothing, and without a webhook the step must fail',
+    );
+    assert.doesNotMatch(JSON.stringify(alert), /continue-on-error/u);
+    assert.equal(log?.if, "always() && steps.post.outputs.outcome == 'not-configured'");
+    assert.equal(last?.if, "always() && steps.post.outputs.outcome == ''");
+    const { stdout } = spawnSync('bash', ['-euo', 'pipefail', '-c', log.run ?? ''], {
+      encoding: 'utf8',
+      env: { PATH: process.env['PATH'], ...alert.env },
+    });
+    assert.equal(stdout, `::error::The Slack webhook is not set, so nobody was told: ${text}\n`);
+  }
+});
+
+test('the last step of an alert posts its text and a link to the run', (context) => {
+  const folder = mkdtempSync(join(tmpdir(), 'maven-alert-'));
+  context.after(() => rmSync(folder, { recursive: true }));
+  // Records what it gets instead of posting it.
+  const curl =
+    `#!/usr/bin/env bash\necho "$@" >"${folder}/arguments"\n` +
+    `cat "\${@: -1}" >"${folder}/config"\ncat >"${folder}/body"\nexit "$STATUS"\n`;
+  writeFileSync(join(folder, 'curl'), curl, { mode: 0o700 });
+  const sent = (name: string) => readFileSync(join(folder, name), 'utf8');
+  const run = 'https://github.com/permitio/maven/actions/runs/7';
+  const webhook = 'https://hooks.slack.com/services/x';
+  for (const { alert, text } of alerts) {
+    const { env, run: script = '' } = alert?.steps.at(-1) ?? {};
+    assert.equal(
+      env?.['RUN'],
+      '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}',
+    );
+    for (const status of [0, 22]) {
+      const { status: ended } = spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
+        env: {
+          ...alert?.env,
+          PATH: `${folder}:${process.env['PATH']}`,
+          RUN: run,
+          STATUS: String(status),
+          WEBHOOK: webhook,
+        },
+      });
+      assert.equal(ended, status);
+      const posted = { text: `:rotating_light: ${text} <${run}|View the run>` };
+      assert.deepEqual(JSON.parse(sent('body')), posted);
+      assert.equal(sent('config'), `url = "${webhook}"\n`);
+      assert.match(sent('arguments'), /^--fail /u);
+      assert.doesNotMatch(sent('arguments'), /hooks\.slack\.com/u);
+    }
+  }
+});
+
+test('every action is one of GitHub or posts an alert, pinned to a commit, and every job ends', () => {
   for (const [name, { steps, 'timeout-minutes': minutes }] of jobs) {
     assert.ok(minutes <= 15, name);
+    const allowed =
+      name === 'alert'
+        ? /^permitio\/actions\/slack-notify@[0-9a-f]{40}$/u
+        : /^actions\/[\w-]+@[0-9a-f]{40}$/u;
     for (const { uses } of steps) {
-      if (uses !== undefined) assert.match(uses, /^actions\/[\w-]+@[0-9a-f]{40}$/u, name);
+      if (uses !== undefined) assert.match(uses, allowed, name);
     }
   }
 });
